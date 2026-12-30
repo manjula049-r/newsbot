@@ -55,16 +55,18 @@ export async function deleteMediaBlob(url: string): Promise<void> {
   }
 }
 
+/**
+ * Look up the archive snapshot in Blob. Returns null only when Blob answered
+ * successfully and there is genuinely no snapshot yet; transport/API errors
+ * are thrown so callers never mistake a failed lookup for an empty archive
+ * (which would re-seed and overwrite real editions).
+ */
 export async function findSnapshot(): Promise<RemoteSnapshot | null> {
   if (!blobStorageEnabled()) return null;
-  try {
-    const result = await list({ prefix: SNAPSHOT_PATHNAME, limit: 100 });
-    const blob = result.blobs.find((entry) => entry.pathname === SNAPSHOT_PATHNAME);
-    if (!blob) return null;
-    return { url: blob.url, uploadedAt: blob.uploadedAt, etag: blob.etag };
-  } catch {
-    return null;
-  }
+  const result = await list({ prefix: SNAPSHOT_PATHNAME, limit: 100 });
+  const blob = result.blobs.find((entry) => entry.pathname === SNAPSHOT_PATHNAME);
+  if (!blob) return null;
+  return { url: blob.url, uploadedAt: blob.uploadedAt, etag: blob.etag };
 }
 
 export async function fetchSnapshotBytes(url: string): Promise<Buffer | null> {
@@ -77,25 +79,34 @@ export async function fetchSnapshotBytes(url: string): Promise<Buffer | null> {
   }
 }
 
-/** Download the latest remote archive into `dest`. Returns the remote metadata when found. */
-export async function downloadSnapshot(dest: string): Promise<RemoteSnapshot | null> {
+export type DownloadResult =
+  | { state: 'none' }
+  | { state: 'downloaded'; meta: RemoteSnapshot }
+  | { state: 'failed'; meta: RemoteSnapshot };
+
+/** Download the latest remote archive into `dest`. */
+export async function downloadSnapshot(dest: string): Promise<DownloadResult> {
   const meta = await findSnapshot();
-  if (!meta) return null;
+  if (!meta) return { state: 'none' };
   const bytes = await fetchSnapshotBytes(meta.url);
-  if (!bytes) return null;
+  if (!bytes) return { state: 'failed', meta };
   await mkdir(path.dirname(dest), { recursive: true });
   await writeFile(dest, bytes);
-  return meta;
+  return { state: 'downloaded', meta };
 }
 
-/** Upload the local archive file as the new remote snapshot. */
-export async function uploadSnapshot(src: string): Promise<RemoteSnapshot | null> {
+/**
+ * Upload the local archive file as the new remote snapshot.
+ * Pass overwrite:false for a first-time seed so concurrent cold starts cannot
+ * clobber an archive that another instance just created.
+ */
+export async function uploadSnapshot(src: string, options: { overwrite?: boolean } = {}): Promise<RemoteSnapshot | null> {
   if (!blobStorageEnabled()) return null;
   const data = await readFile(src);
   await put(SNAPSHOT_PATHNAME, data, {
     access: 'public',
     addRandomSuffix: false,
-    allowOverwrite: true,
+    allowOverwrite: options.overwrite ?? true,
     contentType: 'application/octet-stream',
   });
   return findSnapshot();

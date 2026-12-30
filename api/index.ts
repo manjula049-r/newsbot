@@ -14,6 +14,7 @@ import {
   fetchSnapshotBytes,
   findSnapshot,
   uploadSnapshot,
+  type DownloadResult,
 } from '../server/lib/blob.ts';
 
 /**
@@ -39,15 +40,38 @@ async function boot(): Promise<ReturnType<typeof handle>> {
   await mkdir(path.dirname(config.databasePath), { recursive: true });
 
   // Pull the shared archive when one exists; otherwise create + seed locally.
-  const downloaded = await downloadSnapshot(config.databasePath);
-  const store = new NewsStore(config.databasePath);
-  let lastEtag = downloaded?.etag ?? '';
+  let download: DownloadResult = { state: 'none' };
+  if (blobStorageEnabled()) {
+    download = await downloadSnapshot(config.databasePath);
+    if (download.state === 'failed') {
+      // Never fall through to seeding here: that would overwrite a real archive
+      // just because Blob had a transient read error. Let the platform retry.
+      throw new Error('Could not download the archive snapshot from Vercel Blob.');
+    }
+    if (download.state === 'downloaded') {
+      console.log(`[vercel] archive snapshot loaded (${download.meta.uploadedAt.toISOString()})`);
+    }
+  }
 
-  if (!downloaded) {
-    const seeded = seedStoreIfEmpty(store);
-    if (seeded && blobStorageEnabled()) {
-      const uploaded = await uploadSnapshot(config.databasePath);
-      lastEtag = uploaded?.etag ?? '';
+  const store = new NewsStore(config.databasePath);
+  let lastEtag = download.state === 'downloaded' ? download.meta.etag : '';
+
+  if (download.state === 'none') {
+    seedStoreIfEmpty(store);
+    if (blobStorageEnabled()) {
+      try {
+        // overwrite:false so a concurrent cold start that already seeded the
+        // archive cannot be clobbered by this instance's fresh copy.
+        const uploaded = await uploadSnapshot(config.databasePath, { overwrite: false });
+        lastEtag = uploaded?.etag ?? '';
+      } catch (error) {
+        // Another instance created the snapshot first — adopt its archive.
+        store.close();
+        const retry = await downloadSnapshot(config.databasePath);
+        if (retry.state !== 'downloaded') throw error;
+        store.reopen();
+        lastEtag = retry.meta.etag;
+      }
     }
   }
 
@@ -70,14 +94,19 @@ async function boot(): Promise<ReturnType<typeof handle>> {
     hooks: {
       beforeRequest: async () => {
         if (!blobStorageEnabled()) return;
-        const remote = await findSnapshot();
-        if (!remote || remote.etag === lastEtag) return;
-        const bytes = await fetchSnapshotBytes(remote.url);
-        if (!bytes) return;
-        store.close();
-        await writeFile(config.databasePath, bytes);
-        store.reopen();
-        lastEtag = remote.etag;
+        try {
+          const remote = await findSnapshot();
+          if (!remote || remote.etag === lastEtag) return;
+          const bytes = await fetchSnapshotBytes(remote.url);
+          if (!bytes) return;
+          store.close();
+          await writeFile(config.databasePath, bytes);
+          store.reopen();
+          lastEtag = remote.etag;
+        } catch (error) {
+          // Keep serving from the local copy if Blob is briefly unreachable.
+          console.error('[vercel] snapshot refresh failed; serving local copy', error);
+        }
       },
       afterRequest: async ({ method, path: requestPath }) => {
         if (!blobStorageEnabled() || method !== 'POST') return;
