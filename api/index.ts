@@ -109,8 +109,10 @@ async function boot(): Promise<ReturnType<typeof handle>> {
         }
       },
       afterRequest: async ({ method, path: requestPath }) => {
-        if (!blobStorageEnabled() || method !== 'POST') return;
-        const mutatesArchive = requestPath.startsWith('/api/admin/') || requestPath === '/api/cron/trigger';
+        if (!blobStorageEnabled()) return;
+        // Vercel Cron invokes the trigger with GET; admin mutations use POST.
+        const mutatesArchive =
+          (method === 'POST' && requestPath.startsWith('/api/admin/')) || requestPath === '/api/cron/trigger';
         if (!mutatesArchive) return;
         const uploaded = await uploadSnapshot(config.databasePath);
         if (uploaded) lastEtag = uploaded.etag;
