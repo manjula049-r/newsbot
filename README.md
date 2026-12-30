@@ -328,6 +328,17 @@ The live workflow was also exercised end-to-end against an isolated database usi
 
 ## Deployment notes
 
+### One-click Render blueprint
+
+[`render.yaml`](./render.yaml) defines a Node web service with a 1 GB persistent disk mounted at `/var/data` (SQLite archive, live media, exports). It runs `npm ci && npm run build` then `npm start`, health-checks `/api/health`, generates `ADMIN_TOKEN` and `CRON_SECRET`, and defaults to no-key image generation (`IMAGE_PROVIDER=pollinations`).
+
+1. In Render, choose **New → Blueprint** and select the `newsbot` repository (or click **Deploy to Render**).
+2. Leave the optional provider keys blank to use the built-in fallbacks, or paste your `GEMINI_API_KEY` / `OPENAI_API_KEY` to enable LLM writing and fact-checking.
+3. After the first deploy, set `APP_URL` to the service URL (for example `https://newsbot.onrender.com`).
+4. Copy the generated `ADMIN_TOKEN` / `CRON_SECRET` from the Render dashboard's Environment tab into the Newsroom page when commissioning or retrying editions.
+
+> **Note:** Render persistent disks require a paid instance type (the blueprint uses `plan: starter`). Without a disk, the free tier would lose the SQLite archive and generated images on every deploy or restart (the starter editions would simply re-seed).
+
 The implementation is a Node.js Hono server plus static SPA, which keeps the multi-agent workflow, SQLite persistence and PDFKit rendering in one process. It runs on any Node host (Render, Railway, Fly.io, a VPS, Docker, etc.) with a persistent disk for `data/`. The suggested Cloudflare Workers/D1/R2 stack from the PRD is an option, not a requirement; moving there would mean swapping the store (D1), media directory (R2) and PDF renderer, and adding a Cron Trigger that calls `POST /api/cron/trigger`.
 
 Before exposing an instance publicly:

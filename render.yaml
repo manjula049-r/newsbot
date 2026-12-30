@@ -1,0 +1,67 @@
+services:
+  - type: web
+    name: newsbot
+    runtime: node
+    plan: starter
+    region: oregon
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.18.0
+      - key: NODE_ENV
+        value: production
+      # Render injects PORT automatically. Set APP_URL after the first deploy
+      # to your service URL (e.g. https://newsbot.onrender.com) or custom domain.
+      - key: APP_URL
+        sync: false
+      - key: NEWSPAPER_NAME
+        value: The Daily Chronicle
+      - key: PUBLICATION_TIMEZONE
+        value: America/New_York
+      - key: PUBLISH_AT
+        value: "00:00"
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      # Persist the SQLite archive and generated media on the mounted disk.
+      - key: DATABASE_PATH
+        value: /var/data/newsbot.db
+      - key: MEDIA_DIR
+        value: /var/data/media
+      - key: EXPORTS_DIR
+        value: /var/data/exports
+      # Generated on first blueprint sync; copy them into the Newsroom UI when
+      # commissioning editions or calling the admin/cron endpoints.
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      # Optional provider keys — leave blank to use the no-key fallbacks
+      # (extractive writing, Pollinations or coded illustrations).
+      - key: LLM_PROVIDER
+        value: auto
+      - key: IMAGE_PROVIDER
+        value: pollinations
+      - key: LLM_MODEL
+        value: ""
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: IMAGE_API_KEY
+        sync: false
+    disk:
+      name: newsbot-data
+      mountPath: /var/data
+      sizeGB: 1
