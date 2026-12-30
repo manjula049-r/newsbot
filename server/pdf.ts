@@ -62,8 +62,10 @@ function drawImage(
   y: number,
   w: number,
   h: number,
+  remoteImages?: Map<string, Buffer>,
 ): void {
-  const imagePath = resolveImage(story.image.url, config);
+  const remote = remoteImages?.get(story.image.url);
+  const imagePath = remote ?? resolveImage(story.image.url, config);
   if (imagePath) {
     try {
       doc.save();
@@ -288,7 +290,14 @@ function drawFooter(doc: Doc, edition: Edition, pageNumber: number, totalPages: 
   doc.restore();
 }
 
-function newContentPage(doc: Doc, edition: Edition, config: AppConfig, story: Story, continued: boolean): number {
+function newContentPage(
+  doc: Doc,
+  edition: Edition,
+  config: AppConfig,
+  story: Story,
+  continued: boolean,
+  remoteImages?: Map<string, Buffer>,
+): number {
   doc.addPage({ size: [PAGE_W, PAGE_H], margin: 0 });
   doc.rect(0, 0, PAGE_W, PAGE_H).fill(PAPER);
   const dateLabel = formatDateLong(edition.publicationDate);
@@ -322,7 +331,7 @@ function newContentPage(doc: Doc, edition: Edition, config: AppConfig, story: St
     cursor = doc.y + 8;
 
     const imageH = story.rank === 1 ? 188 : 196;
-    drawImage(doc, config, story, MARGIN, cursor, CONTENT_W, imageH);
+    drawImage(doc, config, story, MARGIN, cursor, CONTENT_W, imageH, remoteImages);
     cursor += imageH + 4;
     cursor = drawImageCaption(doc, story, MARGIN, cursor, CONTENT_W);
     cursor += 4;
@@ -370,7 +379,26 @@ function drawInsideStrip(doc: Doc, edition: Edition, y: number): number {
  * Build a complete, print-ready PDF edition: a broadsheet front page followed
  * by full pages for the remaining stories, each with its own labeled visual.
  */
-export function buildEditionPdf(edition: Edition, config: AppConfig): Promise<Buffer> {
+function isAllowedRemoteImage(url: string): boolean {
+  // Live-generated visuals on Vercel are stored in Vercel Blob; only fetch from
+  // that public object host (never an arbitrary URL from user/story data).
+  return /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\//i.test(url) && !/\.svg(\?|$)/i.test(url);
+}
+
+export async function buildEditionPdf(edition: Edition, config: AppConfig): Promise<Buffer> {
+  const remoteImages = new Map<string, Buffer>();
+  await Promise.all(
+    edition.stories.map(async (story) => {
+      const url = story.image.url;
+      if (!url || !isAllowedRemoteImage(url)) return;
+      try {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (response.ok) remoteImages.set(url, Buffer.from(await response.arrayBuffer()));
+      } catch {
+        // Missing remote image falls back to the placeholder box below.
+      }
+    }),
+  );
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: [PAGE_W, PAGE_H],
@@ -439,7 +467,7 @@ export function buildEditionPdf(edition: Edition, config: AppConfig): Promise<Bu
     cursor = doc.y + 8;
 
     const leadImageH = 188;
-    drawImage(doc, config, lead, MARGIN, cursor, CONTENT_W, leadImageH);
+    drawImage(doc, config, lead, MARGIN, cursor, CONTENT_W, leadImageH, remoteImages);
     cursor += leadImageH + 4;
     cursor = drawImageCaption(doc, lead, MARGIN, cursor, CONTENT_W);
     cursor += 7;
@@ -462,7 +490,7 @@ export function buildEditionPdf(edition: Edition, config: AppConfig): Promise<Bu
       let guard = 0;
       while (blocksLeft.length > 0 && guard < 10) {
         guard += 1;
-        const top = newContentPage(doc, edition, config, story, isContinuation);
+        const top = newContentPage(doc, edition, config, story, isContinuation, remoteImages);
         const result = flowColumns(doc, blocksLeft, {
           x: MARGIN,
           y: top,
@@ -488,7 +516,7 @@ export function buildEditionPdf(edition: Edition, config: AppConfig): Promise<Bu
     for (const story of rest) {
       currentStory = story;
       isContinuation = false;
-      const top = newContentPage(doc, edition, config, story, false);
+      const top = newContentPage(doc, edition, config, story, false, remoteImages);
       const result = flowColumns(doc, story.blocks, {
         x: MARGIN,
         y: top,

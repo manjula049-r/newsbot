@@ -171,6 +171,9 @@ function resolveImages(): ImageSettings {
 
 export function loadConfig(): AppConfig {
   const root = ROOT;
+  // Vercel's filesystem is read-only except for /tmp, which is ephemeral.
+  // Persistent state lives in Vercel Blob (see server/lib/blob.ts).
+  const serverless = Boolean(process.env.VERCEL);
   return {
     root,
     port: Number(str('PORT', '8787')),
@@ -181,9 +184,9 @@ export function loadConfig(): AppConfig {
     schedulerEnabled: bool('SCHEDULER_ENABLED', true),
     adminToken: str('ADMIN_TOKEN'),
     cronSecret: str('CRON_SECRET'),
-    databasePath: path.resolve(root, str('DATABASE_PATH', 'data/newsbot.db')),
-    mediaDir: path.resolve(root, str('MEDIA_DIR', 'data/media')),
-    exportsDir: path.resolve(root, str('EXPORTS_DIR', 'data/exports')),
+    databasePath: path.resolve(root, str('DATABASE_PATH', serverless ? '/tmp/newsbot.db' : 'data/newsbot.db')),
+    mediaDir: path.resolve(root, str('MEDIA_DIR', serverless ? '/tmp/media' : 'data/media')),
+    exportsDir: path.resolve(root, str('EXPORTS_DIR', serverless ? '/tmp/exports' : 'data/exports')),
     publicDir: path.resolve(root, 'public'),
     llm: resolveLlm(),
     images: resolveImages(),

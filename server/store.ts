@@ -150,16 +150,24 @@ function truncateJson(value: unknown, max = 3500): unknown {
 }
 
 export class NewsStore {
-  readonly db: DatabaseSync;
+  db!: DatabaseSync;
   private inTransaction = false;
+  private readonly databasePath: string;
 
   constructor(databasePath: string) {
-    if (databasePath !== ':memory:') {
-      mkdirSync(path.dirname(databasePath), { recursive: true });
+    this.databasePath = databasePath;
+    this.open();
+  }
+
+  private open(): void {
+    if (this.databasePath !== ':memory:') {
+      mkdirSync(path.dirname(this.databasePath), { recursive: true });
     }
-    this.db = new DatabaseSync(databasePath);
+    this.db = new DatabaseSync(this.databasePath);
     this.db.exec('PRAGMA foreign_keys = ON;');
-    if (databasePath !== ':memory:') {
+    // Serverless filesystems are ephemeral and only the main database file is
+    // snapshotted, so skip WAL there and keep every commit in the main file.
+    if (this.databasePath !== ':memory:' && !process.env.VERCEL) {
       this.db.exec('PRAGMA journal_mode = WAL;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
     }
@@ -168,6 +176,16 @@ export class NewsStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /** Close and reopen the database file (used after syncing a newer snapshot). */
+  reopen(): void {
+    try {
+      this.db.close();
+    } catch {
+      // Already closed.
+    }
+    this.open();
   }
 
   transaction<T>(fn: () => T): T {

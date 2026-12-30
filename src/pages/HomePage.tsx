@@ -43,6 +43,39 @@ export default function HomePage() {
     };
   }, [requestId]);
 
+  // Poll for the latest edition so the front page and its date advance on their own
+  // when a new day’s edition is published — no manual browser refresh needed.
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const result = await api.latestEdition();
+        if (cancelled) return;
+        setState((current) => {
+          if (
+            current.status === 'ready' &&
+            current.edition &&
+            current.edition.id === result.edition.id &&
+            current.edition.updatedAt === result.edition.updatedAt
+          ) {
+            return current;
+          }
+          return { status: 'ready', edition: result.edition, previous: result.previous };
+        });
+      } catch {
+        // Keep showing the current edition; the next poll can try again.
+      }
+    };
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+
   if (state.status === 'loading') return <FrontPageSkeleton />;
 
   if (state.status === 'error' || !state.edition) {

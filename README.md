@@ -339,6 +339,25 @@ The live workflow was also exercised end-to-end against an isolated database usi
 
 > **Free tier caveat:** Render's free plan has no persistent disk, so the SQLite archive and generated images live on ephemeral storage and reset when the service restarts or redeploys (the starter editions re-seed automatically). Free services also spin down after 15 minutes of inactivity, which pauses the in-process daily scheduler. For permanent editions and reliable scheduling, upgrade to `plan: starter`, add a disk mounted at `/var/data`, and set `DATABASE_PATH=/var/data/newsbot.db`, `MEDIA_DIR=/var/data/media`, `EXPORTS_DIR=/var/data/exports` (the previous blueprint configuration).
 
+### Vercel (serverless + Blob snapshot)
+
+[`vercel.json`](./vercel.json) deploys the SPA as static Vite output and the entire Hono API as one Node serverless function (`api/index.ts`). Because Vercel has no persistent local disk, the app adapts automatically when `VERCEL=1`:
+
+- SQLite lives in ephemeral `/tmp/newsbot.db`. On cold start the function downloads the latest archive snapshot from **Vercel Blob** (`newsbot/newsbot.db`); if none exists it seeds the starter editions and uploads one. The snapshot is refreshed per request when another instance has uploaded a newer version, and uploaded after every mutating `/api/admin/*` or `/api/cron/trigger` call.
+- Generated story images are uploaded to **Vercel Blob** (public URLs) instead of `/media/...`; the PDF endpoint fetches those Blob images to embed them.
+- **Vercel Cron** replaces the in-process scheduler: `vercel.json` schedules a daily GET to `/api/cron/trigger` at 05:05 UTC (00:05 ET in winter, 01:05 ET in summer). Vercel sends `Authorization: Bearer $CRON_SECRET` automatically when `CRON_SECRET` is set in the project environment.
+- `IMAGE_PROVIDER=none` is recommended on Vercel: Pollinations can take ~5 minutes for six images, close to the function's `maxDuration` (300 s). Coded SVG illustrations are instant.
+- Bundle note: the function includes `public/**` (seed images for PDF) and `node_modules/pdfkit/js/data/**` (PDFKit font metrics).
+
+Setup:
+
+1. Create a Vercel project from `manjula049-r/newsbot` (framework preset: Vite) or run `vercel` in the repo.
+2. In the project's **Storage** tab, create a **Blob** store and connect it to the project (`BLOB_READ_WRITE_TOKEN` is added automatically).
+3. Add environment variables: `LLM_PROVIDER` (`auto`), `GEMINI_API_KEY` (optional, enables LLM writing), `IMAGE_PROVIDER` (`none`), `ADMIN_TOKEN`, `CRON_SECRET`, and `APP_URL` (your `https://…vercel.app` URL).
+4. Deploy. The first request seeds the Blob archive; `GET /api/health` should return `{ "ok": true }`.
+
+> **Concurrency caveat:** the Blob snapshot is a last-writer-wins copy of the SQLite file. It is reliable for reading and for occasional admin/cron generation, but two simultaneous generations on different function instances could race. For heavy multi-writer production use, swap the store for a hosted database (Turso/libSQL or Postgres).
+
 The implementation is a Node.js Hono server plus static SPA, which keeps the multi-agent workflow, SQLite persistence and PDFKit rendering in one process. It runs on any Node host (Render, Railway, Fly.io, a VPS, Docker, etc.) with a persistent disk for `data/`. The suggested Cloudflare Workers/D1/R2 stack from the PRD is an option, not a requirement; moving there would mean swapping the store (D1), media directory (R2) and PDF renderer, and adding a Cron Trigger that calls `POST /api/cron/trigger`.
 
 Before exposing an instance publicly:

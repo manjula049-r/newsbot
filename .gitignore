@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.vercel/
 .env
 .env.local
 *.log
@@ -11,3 +12,6 @@ data/test-exports/
 data/*.db
 data/*.db-shm
 data/*.db-wal
+
+.vercel
+.env*

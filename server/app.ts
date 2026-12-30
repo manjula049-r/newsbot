@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { timingSafeEqual as cryptoEqual } from 'node:crypto';
 import path from 'node:path';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { z } from 'zod';
 import type {
@@ -20,11 +20,19 @@ import { FEEDS } from './providers/feeds.ts';
 import { buildEditionPdf } from './pdf.ts';
 import { parseDateOnly } from './lib/time.ts';
 
+export interface AppHooks {
+  /** Runs before every request (e.g. refresh an ephemeral serverless DB from remote storage). */
+  beforeRequest?: () => Promise<void>;
+  /** Runs after every request handler (e.g. upload the DB snapshot after mutations). */
+  afterRequest?: (info: { method: string; path: string; status: number }) => Promise<void>;
+}
+
 export interface AppDependencies {
   config: AppConfig;
   store: NewsStore;
   orchestrator: NewsroomOrchestrator;
   scheduler: DailyScheduler;
+  hooks?: AppHooks;
 }
 
 const GenerateSchema = z.object({
@@ -82,8 +90,20 @@ function isoDateOrNull(value: string): string | null {
 }
 
 export function createApp(deps: AppDependencies): Hono {
-  const { config, store, orchestrator, scheduler } = deps;
+  const { config, store, orchestrator, scheduler, hooks } = deps;
   const app = new Hono();
+
+  if (hooks?.beforeRequest || hooks?.afterRequest) {
+    app.use('*', async (c, next) => {
+      await hooks.beforeRequest?.();
+      await next();
+      try {
+        await hooks.afterRequest?.({ method: c.req.method, path: c.req.path, status: c.res.status });
+      } catch (error) {
+        console.error('[hooks] afterRequest failed', error);
+      }
+    });
+  }
 
   app.use('*', async (c, next) => {
     await next();
@@ -287,7 +307,7 @@ export function createApp(deps: AppDependencies): Hono {
 
   // ── External cron trigger ─────────────────────────────────────────────────
 
-  app.post('/api/cron/trigger', async (c) => {
+  const runCronTrigger = async (c: Context) => {
     if (!requestIsCron(c, config)) {
       return c.json<ApiError>({ error: 'Cron authorization required.', code: 'UNAUTHORIZED' }, 401);
     }
@@ -301,13 +321,20 @@ export function createApp(deps: AppDependencies): Hono {
       },
       result.action === 'failed' ? 500 : 200,
     );
-  });
+  };
 
-  app.get('/api/cron/trigger', (c) => {
-    return c.json<ApiError>(
-      { error: 'Use POST to trigger the daily scheduler check.', code: 'METHOD_NOT_ALLOWED' },
-      405,
-    );
+  app.post('/api/cron/trigger', runCronTrigger);
+
+  // Vercel Cron (and most external schedulers) issue GET requests with the
+  // CRON_SECRET as a bearer token or ?secret= query parameter.
+  app.get('/api/cron/trigger', async (c) => {
+    if (!requestIsCron(c, config)) {
+      return c.json<ApiError>(
+        { error: 'Use POST (or an authenticated GET) to trigger the daily scheduler check.', code: 'METHOD_NOT_ALLOWED' },
+        405,
+      );
+    }
+    return runCronTrigger(c);
   });
 
   // ── SEO endpoints ─────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { AgentRun, AgentStage, Edition, NewsroomResponse } from '../../shared/types';
 import { api, ApiError } from '../lib/api';
@@ -110,12 +110,15 @@ export default function NewsroomPage() {
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [tick, setTick] = useState(0);
+  const scheduleDateRef = useRef('');
 
-  const loadNewsroom = useCallback(async (initial = false) => {
+  const loadNewsroom = useCallback(async (initial = false, silent = false) => {
     if (initial) setStatus('loading');
-    else setRefreshing(true);
+    else if (!silent) setRefreshing(true);
     try {
       const result = await api.newsroom();
+      const previousScheduleDate = scheduleDateRef.current;
+      scheduleDateRef.current = result.schedule.editionDate;
       setData(result);
       setStatus('ready');
       setLoadError('');
@@ -123,12 +126,17 @@ export default function NewsroomPage() {
         if (current) return current;
         return result.editions[0]?.id ?? '';
       });
-      setDate((current) => current || result.schedule.editionDate);
+      setDate((current) => {
+        // Follow the publication date automatically when the calendar day rolls over,
+        // unless the editor has deliberately picked another date to commission.
+        if (!current || current === previousScheduleDate) return result.schedule.editionDate;
+        return current;
+      });
     } catch (error) {
       if (initial) {
         setLoadError(error instanceof Error ? error.message : 'The newsroom could not be loaded.');
         setStatus('error');
-      } else {
+      } else if (!silent) {
         setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Could not refresh the newsroom.' });
       }
     } finally {
@@ -150,11 +158,25 @@ export default function NewsroomPage() {
     return () => window.clearInterval(timer);
   }, []);
 
+  // Poll the desk in the background so the edition date rolls over on its own at the
+  // start of each new publication day — no manual page refresh or "Refresh desk" click.
+  useEffect(() => {
+    const poll = () => {
+      if (document.visibilityState === 'visible') void loadNewsroom(false, true);
+    };
+    const timer = window.setInterval(poll, 60_000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [loadNewsroom]);
+
   // While an edition is generating, poll the agent trace so the pipeline advances live.
   useEffect(() => {
     if (!generating) return undefined;
     const timer = window.setInterval(() => {
-      void loadNewsroom(false);
+      void loadNewsroom(false, true);
     }, 9_000);
     return () => window.clearInterval(timer);
   }, [generating, loadNewsroom]);

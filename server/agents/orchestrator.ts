@@ -43,6 +43,7 @@ import {
   type ResearchDossier,
 } from './prompts.ts';
 import { editionDateFor, formatDateLong, parseDateOnly } from '../lib/time.ts';
+import { deleteMediaBlob, storeMediaBlob } from '../lib/blob.ts';
 
 export interface SelectArtifact {
   selected: StoryCluster[];
@@ -417,7 +418,12 @@ export class NewsroomOrchestrator {
     const newUrls = new Set(updatedStories.map((story) => story.image.url));
     for (const story of stories) {
       const oldUrl = story.image.url;
-      if (!oldUrl || newUrls.has(oldUrl) || !oldUrl.startsWith(`/media/${date}/`)) continue;
+      if (!oldUrl || newUrls.has(oldUrl)) continue;
+      if (/^https:\/\//i.test(oldUrl)) {
+        await deleteMediaBlob(oldUrl);
+        continue;
+      }
+      if (!oldUrl.startsWith(`/media/${date}/`)) continue;
       const file = path.join(this.config.mediaDir, date, path.basename(oldUrl));
       await unlink(file).catch(() => {
         // A missing or locked old file should not fail the refresh; it is no longer referenced.
@@ -1480,10 +1486,11 @@ export class NewsroomOrchestrator {
         const prompt = `${IMAGE_PROMPT_PREFIX} ${direction.brief} ${IMAGE_PROMPT_SUFFIX}`;
         const generated = await generateEditorialImage(this.config.images, prompt);
         const filename = `${base}.${generated.extension}`;
-        await writeFile(path.join(dir, filename), generated.bytes);
+        const remoteUrl = await storeMediaBlob(`media/${date}/${filename}`, generated.bytes, generated.mimeType);
+        if (!remoteUrl) await writeFile(path.join(dir, filename), generated.bytes);
         args.onGenerated();
         return {
-          url: `/media/${date}/${filename}`,
+          url: remoteUrl ?? `/media/${date}/${filename}`,
           alt,
           caption: `AI-generated illustration: an artist’s interpretation of the story “${headline}.” It is not a photograph of the event.`,
           credit: 'AI-generated illustration for The Daily Chronicle',
@@ -1502,9 +1509,10 @@ export class NewsroomOrchestrator {
 
     const svg = renderFallbackIllustration({ headline, category, date, dek: summary });
     const filename = `${base}.svg`;
-    await writeFile(path.join(dir, filename), svg, 'utf8');
+    const remoteSvgUrl = await storeMediaBlob(`media/${date}/${filename}`, svg, 'image/svg+xml');
+    if (!remoteSvgUrl) await writeFile(path.join(dir, filename), svg, 'utf8');
     return {
-      url: `/media/${date}/${filename}`,
+      url: remoteSvgUrl ?? `/media/${date}/${filename}`,
       alt,
       caption: `Editorial illustration: an artist’s interpretation of the story “${headline}.” It is not a photograph of the event.`,
       credit: 'Illustration for The Daily Chronicle',
