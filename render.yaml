@@ -2,7 +2,7 @@ services:
   - type: web
     name: newsbot
     runtime: node
-    plan: starter
+    plan: free
     region: oregon
     branch: main
     autoDeploy: true
@@ -26,13 +26,11 @@ services:
         value: "00:00"
       - key: SCHEDULER_ENABLED
         value: "true"
-      # Persist the SQLite archive and generated media on the mounted disk.
-      - key: DATABASE_PATH
-        value: /var/data/newsbot.db
-      - key: MEDIA_DIR
-        value: /var/data/media
-      - key: EXPORTS_DIR
-        value: /var/data/exports
+      # Free plan uses ephemeral local storage: the SQLite archive and media
+      # live under ./data and are re-seeded after a restart or redeploy.
+      # To keep editions permanently, upgrade the service to Starter (or
+      # higher), add a disk mounted at /var/data, and set DATABASE_PATH,
+      # MEDIA_DIR and EXPORTS_DIR under /var/data.
       # Generated on first blueprint sync; copy them into the Newsroom UI when
       # commissioning editions or calling the admin/cron endpoints.
       - key: ADMIN_TOKEN
@@ -45,8 +43,6 @@ services:
         value: auto
       - key: IMAGE_PROVIDER
         value: pollinations
-      - key: LLM_MODEL
-        value: ""
       - key: GEMINI_API_KEY
         sync: false
       - key: OPENAI_API_KEY
@@ -61,7 +57,3 @@ services:
         sync: false
       - key: IMAGE_API_KEY
         sync: false
-    disk:
-      name: newsbot-data
-      mountPath: /var/data
-      sizeGB: 1
